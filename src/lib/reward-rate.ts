@@ -67,8 +67,15 @@ interface RewardRateSale {
 
 /**
  * 報酬率の優先順位:
- * 日払い時: 個別上書き ＞ プラットフォーム別の前払い率 ＞ キャスト共通の前払い率 ＞ プラットフォーム別報酬率 ＞ 基本報酬率
- * 通常時: プラットフォーム別報酬率 ＞ 基本報酬率
+ * 個別上書き（reward_rate_override。日払い済みかどうかと無関係。④節） ＞
+ * 日払い時: プラットフォーム別の前払い率 ＞ キャスト共通の前払い率 ＞
+ * プラットフォーム別報酬率 ＞ 基本報酬率
+ *
+ * reward_rate_overrideは、以前は is_daily_payment（日払い済み）のときだけ見ていたが、
+ * 日払いとは無関係にこの売上1件だけ報酬率を上書きできるようにしたため（④節）、
+ * is_daily_paymentの判定より前に見るよう変更した。日払い専用の前払い率（プラットフォーム別・
+ * キャスト共通）は、reward_rate_overrideが設定されていないときのみ、従来どおりis_daily_payment
+ * のときだけ使う。
  */
 export function effectiveRewardRate(
   sale: RewardRateSale,
@@ -78,8 +85,8 @@ export function effectiveRewardRate(
   platformDailyPaymentRewardRates?: PlatformRewardRates | null
 ): number {
   const platformRate = platformRewardRates?.[sale.platform as PlatformKey | 'manual']
+  if (sale.reward_rate_override != null) return Number(sale.reward_rate_override)
   if (sale.is_daily_payment) {
-    if (sale.reward_rate_override != null) return Number(sale.reward_rate_override)
     const platformDailyRate = platformDailyPaymentRewardRates?.[sale.platform as PlatformKey | 'manual']
     if (platformDailyRate != null) return platformDailyRate
     if (castDailyPaymentRate != null) return Number(castDailyPaymentRate)

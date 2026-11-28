@@ -7,16 +7,41 @@ import { DEFAULT_NOTICE_FOOTER_TEXT } from './notice-template'
 import { toJSTWallClock } from './jst'
 
 let fontRegistered = false
+// 同一の可変フォントファイル（NotoSansJP[wght].ttf）を単一のfamilyの下でfontWeight
+// 400/700の2つとして登録すると、@react-pdf/renderer内部のpdfkitが行う埋め込み済み
+// フォントの重複排除処理（フォント内部のPostScript名・head表の内容で同一性判定する
+// 仕組み）が両者を「同じフォント」とみなして1つの埋め込みフォントに統合してしまい、
+// 太字側で特定の金額の先頭桁が描画から欠落する不具合があった（201節Codex点検・203節の
+// 通知書照合で検出）。
+//
+// 最初の修正案（同一ファイルのバイト単位の複製を作り、head表のcheckSumAdjustment
+// （フォントファイルの整合性検査用の4バイト）だけを変更して「別ファイル」として
+// 登録する案）は、family名こそ分かれるがファイル内部の同一性判定自体は回避できておらず、
+// かつ複製ファイル側のcheckSumAdjustmentが仕様上の正しい値と不整合になる（OpenType
+// 仕様：head.checkSumAdjustment = 0xB1B0AFBA − (その値を0にした状態でのファイル全体の
+// 32bitビッグエンディアンのチェックサム和)。複製ファイルはこの値を満たしていなかった）
+// ことが判明したため不採用とした。
+//
+// 採用した方法：Google Noto CJKプロジェクトの公式配布（notofonts/noto-cjk リポジトリ、
+// GitHub Release「Sans2.004」のアセット「16_NotoSansJP.zip」、
+// https://github.com/notofonts/noto-cjk/releases/download/Sans2.004/16_NotoSansJP.zip ）
+// に収録されている、本来から別々に作られた静的ウェイトのOTF（CFF）ファイル
+// NotoSansJP-Regular.otf・NotoSansJP-Bold.otfをそのまま使用する。可変フォントの
+// 複製ではなく最初から独立した別ファイルのため、pdfkitの重複排除が誤って統合する
+// 問題がそもそも発生しない。両ファイルとも上記のhead.checkSumAdjustment仕様を
+// 満たす（内部的に正しい）ことを確認済み。ライセンスはSIL Open Font License 1.1
+// （同梱のpublic/fonts/NotoSansJP-OFL-LICENSE.txt。配布物にライセンス条文の同梱が
+// 条件＝OFL第2項。フォント自体を変更していないため「Modified Version」には該当せず
+// 予約フォント名の制約（第3項）も問題にならない。生成したPDF文書自体にOFLの継承は
+// 不要＝第5項「このライセンスを維持する義務は、このフォントソフトウェアを使って
+// 作成された文書には適用されない」）。
+// （報酬率・売上集計等の計算ロジックは未変更）
 function ensureFont() {
   if (fontRegistered) return
-  const fontPath = path.join(process.cwd(), 'public/fonts/NotoSansJP-Variable.ttf')
-  Font.register({
-    family: 'NotoSansJP',
-    fonts: [
-      { src: fontPath, fontWeight: 400 },
-      { src: fontPath, fontWeight: 700 },
-    ],
-  })
+  const regularFontPath = path.join(process.cwd(), 'public/fonts/NotoSansJP-Regular.otf')
+  const boldFontPath = path.join(process.cwd(), 'public/fonts/NotoSansJP-Bold.otf')
+  Font.register({ family: 'NotoSansJP', fonts: [{ src: regularFontPath, fontWeight: 400 }] })
+  Font.register({ family: 'NotoSansJP-Bold', fonts: [{ src: boldFontPath, fontWeight: 700 }] })
   fontRegistered = true
 }
 
@@ -26,19 +51,19 @@ const styles = StyleSheet.create({
     flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end',
     paddingBottom: 6, borderBottomWidth: 2, borderBottomColor: '#1a1a1a', marginBottom: 18,
   },
-  docTitle: { fontSize: 20, fontWeight: 700, letterSpacing: 6 },
+  docTitle: { fontSize: 20, fontFamily: 'NotoSansJP-Bold', letterSpacing: 6 },
   issuedAt: { fontSize: 10 },
   headerGrid: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 20 },
-  castName: { fontSize: 15, fontWeight: 700 },
+  castName: { fontSize: 15, fontFamily: 'NotoSansJP-Bold' },
   periodNote: { fontSize: 10, color: '#555', marginTop: 6 },
-  storeName: { fontSize: 10, fontWeight: 700, textAlign: 'right' },
+  storeName: { fontSize: 10, fontFamily: 'NotoSansJP-Bold', textAlign: 'right' },
   totalRow: {
     flexDirection: 'row', alignItems: 'baseline', gap: 12,
     borderTopWidth: 1, borderTopColor: '#aaa', borderBottomWidth: 1, borderBottomColor: '#aaa',
     paddingVertical: 10, marginBottom: 4,
   },
-  totalLabel: { fontSize: 12, fontWeight: 700, width: 70 },
-  totalAmount: { fontSize: 20, fontWeight: 700 },
+  totalLabel: { fontSize: 12, fontFamily: 'NotoSansJP-Bold', width: 70 },
+  totalAmount: { fontSize: 20, fontFamily: 'NotoSansJP-Bold' },
   taxNote: { fontSize: 9, color: '#555', marginBottom: 16 },
   summaryTable: { marginBottom: 8 },
   summaryRow: {
@@ -54,10 +79,10 @@ const styles = StyleSheet.create({
   summaryFinalRow: {
     flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 7,
     borderTopWidth: 1.5, borderTopColor: '#1a1a1a', borderBottomWidth: 1.5, borderBottomColor: '#1a1a1a',
-    fontWeight: 700, fontSize: 12, marginBottom: 20,
+    fontFamily: 'NotoSansJP-Bold', fontSize: 12, marginBottom: 20,
   },
   breakdownTitle: {
-    fontSize: 10, fontWeight: 700, borderBottomWidth: 1, borderBottomColor: '#ccc',
+    fontSize: 10, fontFamily: 'NotoSansJP-Bold', borderBottomWidth: 1, borderBottomColor: '#ccc',
     paddingBottom: 4, marginBottom: 8,
   },
   tableHeadRow: {
@@ -74,7 +99,7 @@ const styles = StyleSheet.create({
   colFx: { width: '20%', textAlign: 'right', color: '#666' },
   footer: { fontSize: 9, color: '#555', paddingTop: 8, borderTopWidth: 1, borderTopColor: '#ccc', marginTop: 8 },
   bankBox: { borderWidth: 1.5, borderColor: '#1a1a1a', marginTop: 20 },
-  bankHeaderCell: { padding: 6, borderBottomWidth: 1, borderColor: '#1a1a1a', fontSize: 10, fontWeight: 700 },
+  bankHeaderCell: { padding: 6, borderBottomWidth: 1, borderColor: '#1a1a1a', fontSize: 10, fontFamily: 'NotoSansJP-Bold' },
   bankRow: { flexDirection: 'row', borderBottomWidth: 1, borderColor: '#1a1a1a' },
   bankRowLast: { flexDirection: 'row' },
   bankColBank: { width: '28%', padding: 6, borderRightWidth: 1, borderColor: '#1a1a1a', fontSize: 10 },

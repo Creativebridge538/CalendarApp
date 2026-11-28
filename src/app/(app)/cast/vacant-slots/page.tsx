@@ -15,7 +15,7 @@ export default async function CastVacantSlotsPage() {
   }
 
   const now = nowJST()
-  const [{ data: slots }, { data: myApplications }, { data: settings }] = await Promise.all([
+  const [{ data: slots }, { data: myApplications }, { data: settings }, { data: areas }, { data: rooms }] = await Promise.all([
     supabase.from('vacant_slots')
       .select('*, rooms(name), areas(name)')
       .eq('store_id', profile.store_id)
@@ -27,6 +27,10 @@ export default async function CastVacantSlotsPage() {
       .select('id, vacant_slot_id, status, shift_id')
       .eq('cast_id', user.id),
     supabase.from('store_settings').select('location_mode, area_label, room_label').eq('store_id', profile.store_id).single(),
+    // 絞り込みの選択肢は「現在表示中の空き枠」ではなく店舗のエリア・ルーム台帳そのものから作る
+    // （該当0件のエリアも選択肢として選べるようにするため）
+    supabase.from('areas').select('id, name').eq('store_id', profile.store_id).eq('is_active', true).order('sort_order'),
+    supabase.from('rooms').select('id, name, area_id').eq('store_id', profile.store_id).eq('is_active', true).order('name'),
   ])
 
   return (
@@ -36,6 +40,8 @@ export default async function CastVacantSlotsPage() {
         locationMode={settings?.location_mode ?? 'room'}
         areaLabel={settings?.area_label ?? 'エリア'}
         roomLabel={settings?.room_label ?? 'ルーム'}
+        areas={areas ?? []}
+        rooms={rooms ?? []}
       />
     </div>
   )

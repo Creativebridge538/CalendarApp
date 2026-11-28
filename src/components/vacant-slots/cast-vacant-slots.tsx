@@ -11,6 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { TimeSelect } from '@/components/ui/time-select'
 import { Loader2 } from 'lucide-react'
 import { dispatchPush } from '@/lib/push'
@@ -20,6 +21,10 @@ import { isVacantSlotEnded, vacantSlotQueryFromDate } from '@/lib/vacant-slot-wi
 import { vacantSlotsChannelName, VACANT_SLOTS_CHANGED_EVENT } from '@/lib/vacant-slot-broadcast'
 import { vacantSlotRpcErrorMessage } from '@/lib/vacant-slot-errors'
 import { nowJST } from '@/lib/jst'
+import {
+  FILTER_ALL, FILTER_UNASSIGNED, showsAreaFilter, showsRoomFilter,
+  roomOptionsForFilter as roomOptionsForFilterLib, nextRoomFilterOnAreaChange, matchesVacantSlotFilter,
+} from '@/lib/vacant-slot-filter'
 
 interface Slot {
   id: string; date: string; start_time: string; end_time: string; notes: string | null
@@ -27,6 +32,8 @@ interface Slot {
   rooms: { name: string } | null; areas: { name: string } | null
 }
 interface Application { id: string; vacant_slot_id: string; status: string; shift_id: string | null }
+interface AreaOption { id: string; name: string }
+interface RoomOption { id: string; name: string; area_id: string | null }
 
 interface Props {
   slots: Slot[]
@@ -36,12 +43,19 @@ interface Props {
   locationMode: string
   areaLabel: string
   roomLabel: string
+  areas: AreaOption[]
+  rooms: RoomOption[]
 }
 
-export function CastVacantSlots({ slots: initialSlots, myApplications: initial, castId, storeId, locationMode, areaLabel, roomLabel }: Props) {
+export function CastVacantSlots({
+  slots: initialSlots, myApplications: initial, castId, storeId, locationMode, areaLabel, roomLabel, areas, rooms,
+}: Props) {
   const [slots, setSlots] = useState(initialSlots)
   const [applications, setApplications] = useState(initial)
   const [applyTarget, setApplyTarget] = useState<Slot | null>(null)
+  // 表示の絞り込み（権限には影響しない。申請可否はslotそのもののデータで決まる）
+  const [filterAreaId, setFilterAreaId] = useState(FILTER_ALL)
+  const [filterRoomId, setFilterRoomId] = useState(FILTER_ALL)
   const [requestStart, setRequestStart] = useState('')
   const [requestEnd, setRequestEnd] = useState('')
   const [applying, setApplying] = useState(false)
@@ -213,7 +227,27 @@ export function CastVacantSlots({ slots: initialSlots, myApplications: initial, 
 
   // 定員に達した空き枠は、既に自分が申請済みのもの以外は一覧から除外する
   // 終了済みの空き枠は募集一覧から除外する（日またぎ枠は翌日の終了時刻まで残る）
-  const visibleSlots = slots.filter(slot => !isVacantSlotEnded(slot, now) && (!isFull(slot) || getStatus(slot.id) !== null))
+  const availableSlots = slots.filter(slot => !isVacantSlotEnded(slot, now) && (!isFull(slot) || getStatus(slot.id) !== null))
+
+  const showAreaFilter = showsAreaFilter(locationMode)
+  const showRoomFilter = showsRoomFilter(locationMode)
+  const showFilterBar = (showAreaFilter && areas.length > 0) || (showRoomFilter && rooms.length > 0)
+  const roomOptionsForFilter = roomOptionsForFilterLib(rooms, locationMode, filterAreaId)
+
+  function handleFilterAreaChange(value: string | null) {
+    if (!value) return
+    setFilterAreaId(value)
+    setFilterRoomId(prev => nextRoomFilterOnAreaChange(rooms, locationMode, value, prev))
+  }
+
+  function resetFilters() {
+    setFilterAreaId(FILTER_ALL)
+    setFilterRoomId(FILTER_ALL)
+  }
+
+  const isFilterActive = filterAreaId !== FILTER_ALL || filterRoomId !== FILTER_ALL
+
+  const visibleSlots = availableSlots.filter(slot => matchesVacantSlotFilter(slot, locationMode, filterAreaId, filterRoomId))
 
   function StatusControl({ slot, block }: { slot: Slot; block?: boolean }) {
     const status = getStatus(slot.id)
@@ -243,8 +277,65 @@ export function CastVacantSlots({ slots: initialSlots, myApplications: initial, 
     <Card elevated className="rounded-none border-x-0 md:rounded-lg md:border-x">
       <CardHeader className="px-4 md:px-6"><CardTitle>空き枠一覧</CardTitle></CardHeader>
       <CardContent className="px-0 md:px-6">
-        {visibleSlots.length === 0 && (
+        {showFilterBar && (
+          <div className="px-4 md:px-0 pb-3 flex flex-wrap items-end gap-2">
+            {showAreaFilter && areas.length > 0 && (
+              <div className="w-[calc(50%-0.25rem)] md:w-44 space-y-1">
+                <Label className="text-xs text-muted-foreground font-normal">{areaLabel}で絞り込み</Label>
+                <Select value={filterAreaId} onValueChange={handleFilterAreaChange}>
+                  <SelectTrigger className="w-full">
+                    <SelectValue>
+                      {filterAreaId === FILTER_ALL ? 'すべて' : filterAreaId === FILTER_UNASSIGNED ? '未設定' : areas.find(a => a.id === filterAreaId)?.name ?? areaLabel}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={FILTER_ALL}>すべて</SelectItem>
+                    {areas.map(a => <SelectItem key={a.id} value={a.id}>{a.name}</SelectItem>)}
+                    <SelectItem value={FILTER_UNASSIGNED}>未設定</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+            {showRoomFilter && rooms.length > 0 && (
+              <div className="w-[calc(50%-0.25rem)] md:w-44 space-y-1">
+                <Label className="text-xs text-muted-foreground font-normal">{roomLabel}で絞り込み</Label>
+                {locationMode === 'area_and_room' && filterAreaId !== FILTER_ALL && roomOptionsForFilter.length === 0 ? (
+                  <p className="text-xs text-muted-foreground border rounded-md px-3 py-2.5">この{areaLabel}に{roomLabel}はありません</p>
+                ) : (
+                  <Select
+                    value={filterRoomId}
+                    onValueChange={v => { if (v) setFilterRoomId(v) }}
+                  >
+                    <SelectTrigger className="w-full">
+                      <SelectValue>
+                        {filterRoomId === FILTER_ALL ? 'すべて' : filterRoomId === FILTER_UNASSIGNED ? '未設定' : rooms.find(r => r.id === filterRoomId)?.name ?? roomLabel}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={FILTER_ALL}>すべて</SelectItem>
+                      {roomOptionsForFilter.map(r => <SelectItem key={r.id} value={r.id}>{r.name}</SelectItem>)}
+                      <SelectItem value={FILTER_UNASSIGNED}>未設定</SelectItem>
+                    </SelectContent>
+                  </Select>
+                )}
+              </div>
+            )}
+            {isFilterActive && (
+              <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={resetFilters}>
+                絞り込みを解除
+              </Button>
+            )}
+          </div>
+        )}
+
+        {availableSlots.length === 0 && (
           <p className="text-center text-muted-foreground py-8 text-sm">公開中の空き枠はありません</p>
+        )}
+        {availableSlots.length > 0 && visibleSlots.length === 0 && (
+          <div className="text-center text-muted-foreground py-8 text-sm space-y-2">
+            <p>この条件に合う空き枠はありません</p>
+            <Button size="sm" variant="outline" onClick={resetFilters}>絞り込みを解除</Button>
+          </div>
         )}
 
         {/* モバイル: カードレイアウト */}

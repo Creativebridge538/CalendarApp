@@ -133,7 +133,7 @@ export function SalesInput({ casts, sales: initialSales, storeId, userId, storeS
     amount: '', raw_units: '',
     is_daily_payment: false, rate_override: '', reward_rate_override: '', daily_payment_at: '',
     notes: '', worked_hours: '', bonus: '', deduction: '',
-    custom_items: [] as { templateId: string; label: string; unit: string; rawUnits: string; amount: string }[],
+    custom_items: [] as { templateId: string; label: string; unit: string; rawUnits: string; amount: string; origAmount?: number; origSalesAmount?: number }[],
   }), [year, month])
   const emptyBulkRow = (date?: string): BulkRow => ({
     id: crypto.randomUUID(), date: date ?? defaultDateFor(year, month),
@@ -266,13 +266,15 @@ export function SalesInput({ casts, sales: initialSales, storeId, userId, storeS
 
   // プラットフォーム単位（トークン・ポイント）の追加項目は、換算後の売上額をそのまま使うのではなく、
   // このキャストの報酬率を掛けた女子給ベースの金額にする（通知書には売上ではなく女子給を載せるため）
+  // reward_rate_override（この回だけの報酬率上書き）は、is_daily_payment（日払い済みチェック）とは
+  // 独立した設定（④節）。空文字のときだけ「上書きなし」とし、"0"（0%上書き）は明確に区別する
   function calcItemAmount(unit: string, rawUnits: string): number {
     if (unit === 'jpy') return calcSalesAmount(unit, rawUnits)
     const rate = effectiveRewardRate(
       {
         platform: unit,
         is_daily_payment: form.is_daily_payment,
-        reward_rate_override: form.is_daily_payment && form.reward_rate_override ? parseFloat(form.reward_rate_override) / 100 : null,
+        reward_rate_override: form.reward_rate_override !== '' ? parseFloat(form.reward_rate_override) / 100 : null,
       },
       castRewardRateById[form.cast_id] ?? 0,
       castPlatformRatesById[form.cast_id],
@@ -320,7 +322,7 @@ export function SalesInput({ casts, sales: initialSales, storeId, userId, storeS
   }, [storeId])
   function applyRateTemplate(value: number, target: 'form' | 'bulkDaily') {
     if (target === 'form') setForm(f => ({ ...f, reward_rate_override: String(value) }))
-    else setBulkDailyRate(String(value))
+    else { setBulkDailyOverrideMode('set'); setBulkDailyRate(String(value)) }
   }
   function rememberRateTemplate(value: number) {
     setRateTemplates(saveRateTemplate(storeId, value))
@@ -328,9 +330,25 @@ export function SalesInput({ casts, sales: initialSales, storeId, userId, storeS
 
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [dailyDialogOpen, setDailyDialogOpen] = useState(false)
+  // 174節：日払い済みへの変更と個別報酬率上書きは独立（④節）のため、「空欄＝解除」という
+  // 暗黙の挙動をやめ、3つの操作を明示的に選べるようにする。初期値は「維持」（既存の
+  // 個別設定に一切触れない）。「変更」は0%も明示的に指定できる（空欄との違いを保つ）。
+  // 「解除」は個別設定を無くし、既定（日払い時レート・通常レート）のルールへ戻す
+  const [bulkDailyOverrideMode, setBulkDailyOverrideMode] = useState<'keep' | 'set' | 'clear'>('keep')
   const [bulkDailyRate, setBulkDailyRate] = useState('')
   const [bulkDailyAt, setBulkDailyAt] = useState('')
   const [bulkDailySaving, setBulkDailySaving] = useState(false)
+
+  // 「キャンセル」ボタンはDialogの`open`を直接falseにするため、Dialog側の
+  // `onOpenChange`（閉じるボタン・Escape・オーバーレイクリック時のみ呼ばれる）を経由しない。
+  // リセット処理を共通化し、キャンセルボタンからも同じリセットを通すことで、選択した
+  // 上書きモードが次回のダイアログ表示に持ち越されないようにする（Codex点検で検出）
+  function closeDailyDialog() {
+    setDailyDialogOpen(false)
+    setBulkDailyOverrideMode('keep')
+    setBulkDailyRate('')
+    setBulkDailyAt('')
+  }
 
   function toggleAllSelected() {
     const allSelected = filteredSales.length > 0 && filteredSales.every(s => selected.has(s.id))
@@ -347,8 +365,22 @@ export function SalesInput({ casts, sales: initialSales, storeId, userId, storeS
   async function handleBulkDailyChange() {
     const targets = filteredSales.filter(s => selected.has(s.id))
     if (targets.length === 0) { toast.error('対象の売上を選択してください'); return }
-    const pct = bulkDailyRate ? parseFloat(bulkDailyRate) : null
+    if (bulkDailyOverrideMode === 'set' && bulkDailyRate.trim() === '') {
+      toast.error('変更後の報酬率を入力してください（0%も指定できます）')
+      return
+    }
+    const pct = bulkDailyOverrideMode === 'set' ? parseFloat(bulkDailyRate) : null
+    if (bulkDailyOverrideMode === 'set' && (pct === null || Number.isNaN(pct) || pct < 0 || pct > 100)) {
+      toast.error('報酬率は0〜100の範囲で入力してください')
+      return
+    }
     const at = bulkDailyAt ? new Date(bulkDailyAt).toISOString() : new Date().toISOString()
+    // 「維持」の場合はreward_rate_override自体を更新対象に含めず、既存の個別報酬率
+    // （0%・未設定を含む）に一切触れない。「解除」は明示的にnullへ戻す。「変更」は
+    // 入力値（0%を含む）をそのまま反映する
+    const overridePatch = bulkDailyOverrideMode === 'keep'
+      ? {}
+      : { reward_rate_override: bulkDailyOverrideMode === 'set' ? (pct as number) / 100 : null }
 
     setBulkDailySaving(true)
     const results = await Promise.all(targets.map(async s => {
@@ -356,7 +388,7 @@ export function SalesInput({ casts, sales: initialSales, storeId, userId, storeS
         .update({
           is_daily_payment: true,
           daily_payment_at: at,
-          reward_rate_override: pct != null && !Number.isNaN(pct) ? pct / 100 : null,
+          ...overridePatch,
         })
         .eq('id', s.id)
         .select('id')
@@ -369,11 +401,11 @@ export function SalesInput({ casts, sales: initialSales, storeId, userId, storeS
     const succeeded = new Set(results.filter(r => r.ok).map(r => r.id))
     if (succeeded.size > 0) {
       setSales(prev => prev.map(s => succeeded.has(s.id)
-        ? { ...s, is_daily_payment: true, daily_payment_at: at, reward_rate_override: pct != null && !Number.isNaN(pct) ? pct / 100 : null }
+        ? { ...s, is_daily_payment: true, daily_payment_at: at, ...overridePatch }
         : s
       ))
     }
-    if (pct != null && !Number.isNaN(pct)) rememberRateTemplate(pct)
+    if (bulkDailyOverrideMode === 'set' && pct != null && !Number.isNaN(pct)) rememberRateTemplate(pct)
 
     const failedCount = targets.length - succeeded.size
     if (failedCount > 0) {
@@ -381,9 +413,7 @@ export function SalesInput({ casts, sales: initialSales, storeId, userId, storeS
     } else {
       toast.success(`${succeeded.size}件を日払いに変更しました`)
       setSelected(new Set())
-      setDailyDialogOpen(false)
-      setBulkDailyRate('')
-      setBulkDailyAt('')
+      closeDailyDialog()
     }
   }
 
@@ -536,8 +566,16 @@ export function SalesInput({ casts, sales: initialSales, storeId, userId, storeS
         : ''
       return { templateId: t.id, label: t.label, unit: t.unit, rawUnits: match?.rawUnits ?? '', amount: restoredAmount }
     })
+    // テンプレート削除後の項目（extraItems）は、UIで編集できるのがamount欄のみであり
+    // rawUnitsを編集できない。そのため保存時に「編集していない項目」までunit/rawUnitsから
+    // 再計算すると、数量が未保存の項目は無言で消え、数量がある項目でも現在の報酬率で
+    // 過去の金額が再計算されてしまう（Codex点検・201節で検出）。origAmount/origSalesAmountに
+    // 保存時点の値を保持しておき、保存時にamount欄が編集されていなければそのまま復元する
     const extraItems = existingItems.filter(i => !usedLabels.has(i.label))
-      .map(i => ({ templateId: '', label: i.label, unit: i.unit ?? 'jpy', rawUnits: i.rawUnits ?? '', amount: String(i.amount) }))
+      .map(i => ({
+        templateId: '', label: i.label, unit: i.unit ?? 'jpy', rawUnits: i.rawUnits ?? '', amount: String(i.amount),
+        origAmount: i.amount, origSalesAmount: i.salesAmount ?? i.amount,
+      }))
     setForm({
       cast_id: sale.cast_id,
       date: sale.date,
@@ -562,6 +600,16 @@ export function SalesInput({ casts, sales: initialSales, storeId, userId, storeS
     if (!form.cast_id) { toast.error('キャストは必須です'); return }
     if (form.platform === 'manual' && !form.amount) { toast.error('金額は必須です'); return }
     if (form.platform !== 'manual' && !form.raw_units) { toast.error('数量は必須です'); return }
+    // Codex点検（④節の分離作業中に検出）：input要素のmin/max属性は見た目のヒントに過ぎず、
+    // 直接値を書き込む・貼り付ける等で範囲外の値を入力してもhandleSave側では防げなかった。
+    // 一括日払い変更ダイアログと同じ0〜100の範囲検証をここにも入れる
+    if (form.reward_rate_override !== '') {
+      const overridePctCheck = parseFloat(form.reward_rate_override)
+      if (Number.isNaN(overridePctCheck) || overridePctCheck < 0 || overridePctCheck > 100) {
+        toast.error('報酬率の上書きは0〜100の範囲で入力してください')
+        return
+      }
+    }
 
     const isPlatform = form.platform !== 'manual'
     const amount = isPlatform ? (preview?.jpy ?? 0) : parseInt(form.amount)
@@ -583,7 +631,9 @@ export function SalesInput({ casts, sales: initialSales, storeId, userId, storeS
       fx_rate_snapshot: isPlatform ? usdJpyRate : null,
       is_daily_payment: form.is_daily_payment,
       rate_override: form.is_daily_payment && isPlatform && form.rate_override ? parseFloat(form.rate_override) : null,
-      reward_rate_override: form.is_daily_payment && form.reward_rate_override ? parseFloat(form.reward_rate_override) / 100 : null,
+      // reward_rate_override（この回だけの報酬率上書き）は、is_daily_payment（日払い済みチェック）とは
+      // 独立（④節）。日払い済みでなくても、この売上1件だけ報酬率を上書きできる
+      reward_rate_override: form.reward_rate_override !== '' ? parseFloat(form.reward_rate_override) / 100 : null,
       // 日時が未入力なら「不明」として null のままにする（チェック時に自動入力されるため、
       // 空欄になるのは移行前の既存行を編集した場合のみ。これを現在時刻で埋めてしまうと
       // チェックと無関係な編集のたびに日時が上書きされてしまう）
@@ -596,22 +646,48 @@ export function SalesInput({ casts, sales: initialSales, storeId, userId, storeS
       deduction: form.deduction ? parseInt(form.deduction) : 0,
       // unit/rawUnitsも保存しておくことで、編集時に円換算前の入力値をそのまま復元できるようにする。
       // salesAmountは報酬率を掛ける前の売上ベースの金額（「売上に反映する」設定の項目を売上合計に足す際に使う）
+      // Codex点検（④節の分離作業中に検出）：デフォルト項目を「未入力のまま保存しない」ための除外を、
+      // 計算後のamount（報酬率を掛けた後の金額）が0かどうかで判定すると、報酬率上書きを0%にした
+      // プラットフォーム単位の項目（rawUnitsは実際に入力されている）までamount===0になり除外されて
+      // しまい、売上額（salesAmount）まで含めて丸ごと消える。まとめて登録側（calcBulkItemAmount呼び出し
+      // 部分）は元から入力の有無（rawUnits.trim()）で判定しており、同じ基準に揃える
+      // テンプレート削除後の項目（templateId===''、origAmountを持つ）は、UIでamount欄しか
+      // 編集できないため、未入力判定の除外フィルタ（templateId!==''の既定項目専用。未記入の
+      // テンプレート行を保存しないためのもの）の対象外とし、他欄だけを編集した場合は
+      // origAmount/origSalesAmount/rawUnitsをそのまま保持する（現在の報酬率での再計算・
+      // 欠けた数量の推定はしない。201節のCodex指摘対応）。amount欄を実際に編集した場合のみ、
+      // 入力値をamount・salesAmountの両方に反映する（単位・数量に基づく再計算はしない。
+      // この編集時の他の金額項目への影響は既存仕様から確定できないため、今回は暫定の
+      // 挙動として記録し、利用者の判断待ちとする）
       custom_items: form.custom_items
         .filter(i => i.label.trim() !== '')
-        .map(i => ({
-          label: i.label.trim(), unit: i.unit, rawUnits: i.rawUnits,
-          amount: i.unit === 'jpy'
-            ? calcJpyItemReward(parseFloat(i.amount) || 0, form.cast_id, includedInSalesLabels.has(i.label.trim()))
-            : calcItemAmount(i.unit, i.rawUnits),
-          salesAmount: i.unit === 'jpy' ? (parseFloat(i.amount) || 0) : calcSalesAmountForTotal(i.unit, i.rawUnits),
-        }))
-        // デフォルト項目は未入力のまま保存しないよう、金額が0の行は除外する
-        .filter(i => i.amount !== 0),
+        .filter(i => i.templateId !== '' ? (i.unit === 'jpy' ? i.amount : i.rawUnits).trim() !== '' : true)
+        .map(i => {
+          if (i.templateId === '' && i.origAmount !== undefined) {
+            const edited = i.amount !== String(i.origAmount)
+            if (!edited) {
+              return { label: i.label.trim(), unit: i.unit, rawUnits: i.rawUnits, amount: i.origAmount, salesAmount: i.origSalesAmount ?? i.origAmount }
+            }
+            // amount（キャスト報酬）とsalesAmount（売上集計の基準額）は別の意味を持つため、
+            // amount欄の編集（報酬の訂正）だけでsalesAmountまで同じ値に書き換えると、
+            // 売上集計（通知書合計・売上レポート）が意図せず変わってしまう（Codex点検・
+            // 201節で検出）。salesAmountは編集対象外のまま保存済みの値を保持する
+            const editedAmount = parseInt(i.amount) || 0
+            return { label: i.label.trim(), unit: i.unit, rawUnits: i.rawUnits, amount: editedAmount, salesAmount: i.origSalesAmount ?? editedAmount }
+          }
+          return {
+            label: i.label.trim(), unit: i.unit, rawUnits: i.rawUnits,
+            amount: i.unit === 'jpy'
+              ? calcJpyItemReward(parseFloat(i.amount) || 0, form.cast_id, includedInSalesLabels.has(i.label.trim()))
+              : calcItemAmount(i.unit, i.rawUnits),
+            salesAmount: i.unit === 'jpy' ? (parseFloat(i.amount) || 0) : calcSalesAmountForTotal(i.unit, i.rawUnits),
+          }
+        }),
       store_id: storeId,
       created_by: userId,
     }
 
-    if (form.is_daily_payment && form.reward_rate_override) {
+    if (form.reward_rate_override !== '') {
       const pct = parseFloat(form.reward_rate_override)
       if (!Number.isNaN(pct)) rememberRateTemplate(pct)
     }
@@ -883,6 +959,7 @@ export function SalesInput({ casts, sales: initialSales, storeId, userId, storeS
                 const reward = baseReward + Number(sale.bonus) - Number(sale.deduction) + customTotal
                 const salesAmount = salesAmountOf(sale) + includedInSalesTotal(sale.custom_items, includedInSalesLabels)
                 const rowCustomItems = parseCustomItems(sale.custom_items)
+                const overridePct = sale.reward_rate_override != null ? Number(sale.reward_rate_override) * 100 : null
                 return (
                   <TableRow key={sale.id}>
                     <TableCell>
@@ -899,6 +976,12 @@ export function SalesInput({ casts, sales: initialSales, storeId, userId, storeS
                         {sale.is_daily_payment && (
                           <Badge variant="secondary" className="whitespace-nowrap">
                             日払い済み{sale.daily_payment_at && `（${format(new Date(sale.daily_payment_at), 'M/d HH:mm', { locale: ja })}）`}
+                          </Badge>
+                        )}
+                        {/* ④節: 日払いとは無関係に設定できる、この売上1件だけの報酬率上書き。0%上書きもnullと区別して表示する */}
+                        {overridePct != null && (
+                          <Badge variant="outline" className="whitespace-nowrap border-dashed">
+                            報酬率上書き {overridePct % 1 === 0 ? overridePct : overridePct.toFixed(1)}%
                           </Badge>
                         )}
                       </div>
@@ -1129,7 +1212,7 @@ export function SalesInput({ casts, sales: initialSales, storeId, userId, storeS
                       daily_payment_at: c ? (form.daily_payment_at || toDatetimeLocal(new Date().toISOString())) : '',
                     })}
                   />
-                  日払い済み（この回だけ単価・報酬率を上書きする）
+                  日払い済み（この回だけ単価を上書きする）
                 </label>
                 {form.is_daily_payment && (
                   <div className="grid grid-cols-2 gap-3 pl-1">
@@ -1139,29 +1222,40 @@ export function SalesInput({ casts, sales: initialSales, storeId, userId, storeS
                         <Input type="number" min="0" step="0.01" value={form.rate_override} onChange={e => setForm({ ...form, rate_override: e.target.value })} placeholder="通常の計算式/固定単価を使う場合は空欄" />
                       </div>
                     )}
-                    <div className="space-y-1.5">
-                      <Label className="text-xs text-muted-foreground font-normal">報酬率上書き（%）</Label>
-                      <div className="relative">
-                        <Input type="number" min="0" max="100" step="1" className="pr-8" value={form.reward_rate_override} onChange={e => setForm({ ...form, reward_rate_override: e.target.value })} placeholder="通常の報酬率を使う場合は空欄" />
-                        <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">%</span>
-                      </div>
-                      {rateTemplates.length > 0 && (
-                        <div className="flex flex-wrap gap-1 pt-0.5">
-                          {rateTemplates.map(v => (
-                            <button
-                              key={v} type="button" onClick={() => applyRateTemplate(v, 'form')}
-                              className="px-2 py-0.5 rounded-full border text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
-                            >
-                              {v}%
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
                     <div className="space-y-1.5 col-span-2">
                       <Label className="text-xs text-muted-foreground font-normal">日払い済み日時</Label>
                       <Input type="datetime-local" value={form.daily_payment_at} onChange={e => setForm({ ...form, daily_payment_at: e.target.value })} />
                     </div>
+                  </div>
+                )}
+              </div>
+
+              {/* ④節: 日払い済みとは無関係に、この売上1件だけ報酬率を上書きする設定。
+                  日払い済みチェックの有無に関わらず常に表示・保存される（意図的に別セクションにして、
+                  上の「日払い済み」操作と混同しないようにしている） */}
+              <div className="pt-3 border-t space-y-1.5">
+                <Label className="text-xs text-muted-foreground font-normal">この売上だけ報酬率を上書き（日払いとは別・任意）</Label>
+                <div className="relative max-w-40">
+                  <Input
+                    type="number" min="0" max="100" step="1" className="pr-8"
+                    value={form.reward_rate_override} onChange={e => setForm({ ...form, reward_rate_override: e.target.value })}
+                    placeholder="通常の報酬率を使う場合は空欄"
+                  />
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">%</span>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  空欄＝上書きなし（通常どおり計算）。0を入力すると0％として上書きします（空欄とは区別されます）。
+                </p>
+                {rateTemplates.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {rateTemplates.map(v => (
+                      <button
+                        key={v} type="button" onClick={() => applyRateTemplate(v, 'form')}
+                        className="px-2 py-0.5 rounded-full border text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+                      >
+                        {v}%
+                      </button>
+                    ))}
                   </div>
                 )}
               </div>
@@ -1403,7 +1497,7 @@ export function SalesInput({ casts, sales: initialSales, storeId, userId, storeS
         </DialogContent>
       </Dialog>
 
-      <Dialog open={dailyDialogOpen} onOpenChange={o => { setDailyDialogOpen(o); if (!o) { setBulkDailyRate(''); setBulkDailyAt('') } }}>
+      <Dialog open={dailyDialogOpen} onOpenChange={o => { if (o) setDailyDialogOpen(true); else closeDailyDialog() }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>選択した売上を日払いに変更</DialogTitle>
@@ -1413,26 +1507,44 @@ export function SalesInput({ casts, sales: initialSales, storeId, userId, storeS
               対象件数: <span className="font-medium">{selected.size}件</span>
             </div>
             <div className="space-y-1.5">
-              <Label className="text-xs text-muted-foreground font-normal">報酬率上書き（%・空欄でキャストごとの日払い時の報酬率、未設定なら通常の報酬率）</Label>
-              <div className="relative">
-                <Input
-                  type="number" min="0" max="100" step="1" className="pr-8" value={bulkDailyRate}
-                  onChange={e => setBulkDailyRate(e.target.value)}
-                  placeholder="個別に指定しない場合は空欄"
-                />
-                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">%</span>
+              <Label className="text-xs text-muted-foreground font-normal">個別の報酬率上書き（日払い済みへの変更とは独立。既定では変更しません）</Label>
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="radio" name="bulkDailyOverrideMode" checked={bulkDailyOverrideMode === 'keep'} onChange={() => setBulkDailyOverrideMode('keep')} />
+                  既存の個別報酬率を維持する（0%・未設定を含めて変更しない）
+                </label>
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="radio" name="bulkDailyOverrideMode" checked={bulkDailyOverrideMode === 'set'} onChange={() => setBulkDailyOverrideMode('set')} />
+                  指定した率に変更する
+                </label>
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="radio" name="bulkDailyOverrideMode" checked={bulkDailyOverrideMode === 'clear'} onChange={() => setBulkDailyOverrideMode('clear')} />
+                  個別設定を解除する（キャストごとの日払い時の報酬率、未設定なら通常の報酬率に従う）
+                </label>
               </div>
-              {rateTemplates.length > 0 && (
-                <div className="flex flex-wrap gap-1 pt-0.5">
-                  {rateTemplates.map(v => (
-                    <button
-                      key={v} type="button" onClick={() => applyRateTemplate(v, 'bulkDaily')}
-                      className="px-2 py-0.5 rounded-full border text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
-                    >
-                      {v}%
-                    </button>
-                  ))}
-                </div>
+              {bulkDailyOverrideMode === 'set' && (
+                <>
+                  <div className="relative">
+                    <Input
+                      type="number" min="0" max="100" step="1" className="pr-8" value={bulkDailyRate}
+                      onChange={e => setBulkDailyRate(e.target.value)}
+                      placeholder="0〜100（0%も指定できます）"
+                    />
+                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">%</span>
+                  </div>
+                  {rateTemplates.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {rateTemplates.map(v => (
+                        <button
+                          key={v} type="button" onClick={() => applyRateTemplate(v, 'bulkDaily')}
+                          className="px-2 py-0.5 rounded-full border text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+                        >
+                          {v}%
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
               )}
             </div>
             <div className="space-y-1.5">
@@ -1440,8 +1552,8 @@ export function SalesInput({ casts, sales: initialSales, storeId, userId, storeS
               <Input type="datetime-local" value={bulkDailyAt} onChange={e => setBulkDailyAt(e.target.value)} />
             </div>
             <div className="flex justify-end gap-2 pt-2">
-              <Button variant="outline" onClick={() => setDailyDialogOpen(false)}>キャンセル</Button>
-              <Button onClick={handleBulkDailyChange} disabled={bulkDailySaving || selected.size === 0}>
+              <Button variant="outline" onClick={closeDailyDialog}>キャンセル</Button>
+              <Button onClick={handleBulkDailyChange} disabled={bulkDailySaving || selected.size === 0 || (bulkDailyOverrideMode === 'set' && bulkDailyRate.trim() === '')}>
                 {bulkDailySaving ? '更新中...' : `${selected.size}件を日払いに変更`}
               </Button>
             </div>
