@@ -516,6 +516,7 @@ export type Database = {
         Row: {
           amount: number
           bonus: number
+          bulk_attempt_id: string | null
           cast_id: string
           created_at: string
           created_by: string | null
@@ -541,6 +542,7 @@ export type Database = {
         Insert: {
           amount?: number
           bonus?: number
+          bulk_attempt_id?: string | null
           cast_id: string
           created_at?: string
           created_by?: string | null
@@ -566,6 +568,7 @@ export type Database = {
         Update: {
           amount?: number
           bonus?: number
+          bulk_attempt_id?: string | null
           cast_id?: string
           created_at?: string
           created_by?: string | null
@@ -590,6 +593,13 @@ export type Database = {
         }
         Relationships: [
           {
+            foreignKeyName: "sales_bulk_attempt_id_fkey"
+            columns: ["bulk_attempt_id"]
+            isOneToOne: false
+            referencedRelation: "sales_bulk_attempts"
+            referencedColumns: ["id"]
+          },
+          {
             foreignKeyName: "sales_cast_id_fkey"
             columns: ["cast_id"]
             isOneToOne: false
@@ -612,6 +622,45 @@ export type Database = {
           },
           {
             foreignKeyName: "sales_store_id_fkey"
+            columns: ["store_id"]
+            isOneToOne: false
+            referencedRelation: "stores"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      sales_bulk_attempts: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          id: string
+          payload_digest: string
+          store_id: string
+        }
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          id: string
+          payload_digest: string
+          store_id: string
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          payload_digest?: string
+          store_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "sales_bulk_attempts_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "sales_bulk_attempts_store_id_fkey"
             columns: ["store_id"]
             isOneToOne: false
             referencedRelation: "stores"
@@ -1385,6 +1434,10 @@ export type Database = {
       set_vacant_slot_published: {
         Args: { p_published: boolean; p_slot_id: string }
         Returns: undefined
+      }
+      submit_bulk_sales: {
+        Args: { p_attempt_id: string; p_payloads: Json; p_store_id: string }
+        Returns: Database["public"]["Tables"]["sales"]["Row"][]
       }
       sync_vacant_slot_approved_count: {
         Args: { target_id: string }
